@@ -56,6 +56,8 @@ mod port;
 mod land;
 pub mod list;
 pub mod object;
+mod overlay;
+mod pixels;
 pub mod pipeline;
 #[cfg(windows)]
 mod picked;

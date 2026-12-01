@@ -1696,6 +1696,9 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         tracing::info!(frame, on, raise, code, result = abi::result_name(code), "DLSS Frame Generation switched");
         if code == 0 {
             calls.framegen_on = on;
+            if !on {
+                FG_PER.store(1, Relaxed);
+            }
         }
     }
     if calls.framegen_on {
@@ -1763,6 +1766,14 @@ unsafe extern "C" fn present_error(error: *const i32) {
     once!(warn, hresult = format_args!("{:#x}", code as u32), "DLSS Frame Generation: a present failed");
 }
 
+/// Frames frame generation showed for the last frame presented (1 while it is off).
+static FG_PER: AtomicU32 = AtomicU32::new(1);
+
+/// Frames shown for each one rendered, for the overlay: FSR 3's or DLSS's.
+pub(crate) fn shown_per_frame() -> u32 {
+    fsr::shown_per_frame().unwrap_or_else(|| FG_PER.load(Relaxed).max(1))
+}
+
 /// After our swap chain's Present: the frame's last marker, the next
 /// frame's first, and what frame generation reports.
 pub(crate) fn present_ends(presenting: Option<Presenting>) {
@@ -1791,6 +1802,7 @@ pub(crate) fn present_ends(presenting: Option<Presenting>) {
         let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
         spent(T_STATE, asked);
         if code == 0 {
+            FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
             FG_SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
             FG_SHOWN_ALL.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
             // More generated frames possible than were asked for when it was
@@ -1825,6 +1837,7 @@ pub(crate) fn resizing() {
         // SAFETY: filled options.
         unsafe { set_options(&viewport, &options) };
         calls.framegen_on = false;
+        FG_PER.store(1, Relaxed);
     }
 }
 

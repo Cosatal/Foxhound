@@ -528,6 +528,13 @@ fn default_window_card_mb(local_vram_budget: Option<u64>) -> u64 {
 /// Bytes alive of windows' card sides ([`window_card_most`]).
 static WINDOW_CARD_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// For the card's memory by owner: bytes alive of copies' card sides with
+/// their "before" twins, and of windows' card sides.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn card_bytes() -> [u64; 2] {
+    [CARD_BYTES[0].load(Ordering::Relaxed) + CARD_BYTES[1].load(Ordering::Relaxed), WINDOW_CARD_BYTES.load(Ordering::Relaxed)]
+}
+
 /// A buffer in the card's memory for a window of `size` bytes, if it is to
 /// be there ([`window_card_most`]).
 fn window_card_for(size: u64) -> Option<ID3D12Resource> {
@@ -6187,6 +6194,38 @@ pub(crate) fn window_cover() -> u64 {
     cover(loose.keys().copied())
 }
 
+/// For the memory line: where the memory held by more than one window
+/// comes from ([`overlaps`] of the windows alive).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn window_overlaps() -> [u64; 4] {
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+    overlaps(loose.iter().map(|(&(start, bytes), s)| (start, bytes, s.unsized_asks.load(Ordering::Relaxed) > 0)))
+}
+
+/// Of `windows` (start, bytes, asked for without a length; in order of
+/// start), the bytes held twice or more: among windows asked for without a
+/// length (tails, root views), among the others (descriptor views, draws),
+/// and between the two kinds; and the bytes of the others that reach over
+/// a 4 MiB cell's end ([`find_any`] does not hand them out to asks in the
+/// next cell).
+#[cfg_attr(not(any(test, feature = "diagnostics")), allow(dead_code))]
+fn overlaps(windows: impl Iterator<Item = (u64, u64, bool)>) -> [u64; 4] {
+    let (mut no_length, mut sized) = (Vec::new(), Vec::new());
+    for (start, bytes, unsized_ask) in windows {
+        if unsized_ask { &mut no_length } else { &mut sized }.push((start, bytes));
+    }
+    let sum = |w: &[(u64, u64)]| w.iter().map(|&(_, b)| b).sum::<u64>();
+    let (cover_n, cover_s) = (cover(no_length.iter().copied()), cover(sized.iter().copied()));
+    let mut all = [no_length.as_slice(), sized.as_slice()].concat();
+    all.sort_unstable();
+    let across = sized
+        .iter()
+        .filter(|&&(start, bytes)| start / WINDOW != (start + bytes - 1) / WINDOW)
+        .map(|&(_, b)| b)
+        .sum();
+    [sum(&no_length) - cover_n, sum(&sized) - cover_s, cover_n + cover_s - cover(all.into_iter()), across]
+}
+
 /// The bytes `windows` (start, bytes; in order of start) lie over, each
 /// byte once.
 #[cfg_attr(not(any(test, feature = "diagnostics")), allow(dead_code))]
@@ -6933,9 +6972,30 @@ mod write_combined_tests {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        WINDOW, cover, default_card_limits_mb, grid, holder, longest_tail, resolve_card_limits,
+        WINDOW, cover, default_card_limits_mb, grid, holder, longest_tail, overlaps, resolve_card_limits,
         tail_of, window_of,
     };
+
+    #[test]
+    fn overlaps_split_by_kind() {
+        const K: u64 = 256 << 10;
+        let cell = 0xd_1200_0000u64;
+        // A tail from 1 MiB to the cell's end; two sized windows sharing
+        // 256 KiB; one inside the tail; one over the cell's end.
+        let w = [
+            (cell, 2 * K, false),
+            (cell + K, 2 * K, false),
+            (cell + 4 * K, WINDOW - 4 * K, true),
+            (cell + 5 * K, K, false),
+            (cell + WINDOW - K, 2 * K, false),
+        ];
+        let [tails, sized, between, across] = overlaps(w.into_iter());
+        assert_eq!(tails, 0);
+        assert_eq!(sized, K);
+        // The tail holds again the window at 5 K and the cell's last 256 KiB.
+        assert_eq!(between, 2 * K);
+        assert_eq!(across, 2 * K);
+    }
 
     #[test]
     fn card_limits_scale_with_local_vram_budget() {

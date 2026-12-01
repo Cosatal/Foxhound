@@ -815,6 +815,32 @@ fn log_memory() {
         let [textures, staging] = crate::pool::memory();
         tracing::info!("memory in blocks (VICTORY_TEXTURE_POOL=0 turns them off): {textures} MB of textures, {staging} MB of their staging buffers");
     }
+    {
+        // What holds the card's memory: ours by kind, the rest (DLSS and frame
+        // generation, the driver, heaps, upload and indirect buffers) by
+        // difference. shortcut: textures of the title in the PC's memory are
+        // counted as made less let go back, an estimate; a per-heap count would
+        // be exact.
+        let in_pc = crate::resource::IN_PC_MADE[1]
+            .load(Relaxed)
+            .saturating_sub(crate::resource::IN_PC_BACK[1].load(Relaxed))
+            .min(census[5]);
+        let [copies_on_card, windows_on_card] = crate::shadow::card_bytes();
+        let ours = census[5] - in_pc + census[1] + copies_on_card + windows_on_card;
+        tracing::info!(
+            "the card's memory by owner: textures the title fills {:.0} MB (about {:.0} MB more in the \
+             PC's memory), textures the host renders to or writes {:.0} MB, card copies of title \
+             buffers {:.0} MB, windows on the card {:.0} MB; the rest of the {:.0} MB in use (DLSS, \
+             frame generation, the driver, heaps, upload and indirect buffers): {:.0} MB",
+            mb(census[5] - in_pc),
+            mb(in_pc),
+            mb(census[1]),
+            mb(copies_on_card),
+            mb(windows_on_card),
+            mb(card[1]),
+            mb(card[1].saturating_sub(ours)),
+        );
+    }
     let targets = crate::resource::targets_census();
     tracing::info!(
         "host copies the sweep never lets go: {} the host renders to or writes {:.0} MB ({} of them placed {:.0} MB);          of them {} have title memory that is not mapped now {:.0} MB, {} were not used for 30 s and are held by no          list and no slot {:.0} MB, {} are both {:.0} MB; and {} copies of textures the title fills that the host          copied into {:.0} MB",
@@ -953,6 +979,16 @@ fn log_memory() {
         mb(copies[3]),
         mb(crate::shadow::window_cover()),
         lists[3],
+    );
+    let o = crate::shadow::window_overlaps();
+    tracing::info!(
+        "memory, windows held twice or more: {:.0} MB among windows asked for without a length (tails), \
+         {:.0} MB among the others, {:.0} MB between the two kinds; the others reaching over a 4 MiB \
+         cell's end: {:.0} MB",
+        mb(o[0]),
+        mb(o[1]),
+        mb(o[2]),
+        mb(o[3]),
     );
 }
 
